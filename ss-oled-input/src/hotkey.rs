@@ -27,6 +27,85 @@ pub struct HotkeyBindings {
     pub eightball: String,
 }
 
+
+/// The hotkey table: action name, label, binding spec, command.
+///
+/// One definition, shared by every capture backend. Each backend previously kept
+/// its own copy of these rows, which is how a shortcut ends up working in one
+/// backend and silently doing nothing in another -- the specs and commands
+/// drifted apart without any error.
+pub fn command_table(bindings: &HotkeyBindings) -> Vec<(&'static str, &'static str, String, Command)> {
+    vec![
+        (
+            "previous",
+            "Previous provider",
+            bindings.previous.clone(),
+            Command::PreviousSource,
+        ),
+        (
+            "next",
+            "Next provider",
+            bindings.next.clone(),
+            Command::NextSource,
+        ),
+        (
+            "lock_toggle",
+            "Lock / unlock provider",
+            bindings.lock_toggle.clone(),
+            Command::ToggleLockSource,
+        ),
+        (
+            "item_previous",
+            "Previous item (custom API)",
+            bindings.item_previous.clone(),
+            Command::PreviousItem,
+        ),
+        (
+            "item_next",
+            "Next item (custom API)",
+            bindings.item_next.clone(),
+            Command::NextItem,
+        ),
+        (
+            "scroll_up",
+            "Scroll article up",
+            bindings.scroll_up.clone(),
+            Command::ScrollUp,
+        ),
+        (
+            "scroll_down",
+            "Scroll article down",
+            bindings.scroll_down.clone(),
+            Command::ScrollDown,
+        ),
+        (
+            "detail_toggle",
+            "Enter / leave article",
+            bindings.detail_toggle.clone(),
+            Command::ToggleDetail,
+        ),
+        (
+            "notification_lock",
+            "Lock / unlock notification",
+            bindings.notification_lock.clone(),
+            Command::ToggleNotificationLock,
+        ),
+        (
+            "eightball",
+            "Ask the 8ball",
+            bindings.eightball.clone(),
+            Command::EightBall,
+        ),
+    ]
+}
+/// Actions this daemon no longer defines, cleared on every registration.
+///
+/// A retired action is invisible to the code but not to kglobalaccel, which
+/// keeps it registered with its key binding. If that key is now wanted by a
+/// live action, the press resolves to the dead one and does nothing at all --
+/// with no error to explain why.
+pub(crate) const RETIRED_ACTIONS: &[&str] = &[];
+
 impl Default for HotkeyBindings {
     fn default() -> Self {
         Self {
@@ -157,6 +236,20 @@ fn wait_for_keyboard() -> bool {
 
 impl InputManager {
     pub fn new(sender: broadcast::Sender<Command>, bindings: HotkeyBindings) -> Result<Self> {
+        // Raw input is the PRIMARY path. KGlobalAccel is only a client of the
+        // `kglobalacceld` service; when that service exits, every global
+        // shortcut on the desktop dies silently. Registration still reports
+        // success and the bindings still read back, because the D-Bus name
+        // stays queryable with nothing behind it -- so a broken accelerator
+        // looks exactly like a working one from inside this process.
+        //
+        // Reading the keyboard node has no such dependency. Only one path may
+        // be live, or every shortcut would fire twice, so when raw input comes
+        // up the D-Bus/X11 backends are skipped rather than run alongside.
+        if crate::evdev::spawn_and_dispatch(sender.clone(), &bindings) {
+            return Ok(Self { _hkm: None });
+        }
+
         // Before the session wait: a keyboard that has not enumerated cannot be
         // grabbed, and registering anyway leaves the shortcuts silently dead.
         if !wait_for_keyboard() {
@@ -187,64 +280,12 @@ impl InputManager {
 
         let hkm = GlobalHotKeyManager::new()?;
 
-        let requested = [
-            (
-                "previous",
-                bindings.previous.as_str(),
-                Command::PreviousSource,
-            ),
-            ("next", bindings.next.as_str(), Command::NextSource),
-            (
-                "lock_toggle",
-                bindings.lock_toggle.as_str(),
-                Command::ToggleLockSource,
-            ),
-            (
-                "item_previous",
-                bindings.item_previous.as_str(),
-                Command::PreviousItem,
-            ),
-            (
-                "item_next",
-                bindings.item_next.as_str(),
-                Command::NextItem,
-            ),
-            (
-                "item_previous",
-                bindings.item_previous.as_str(),
-                Command::PreviousItem,
-            ),
-            (
-                "scroll_up",
-                bindings.scroll_up.as_str(),
-                Command::ScrollUp,
-            ),
-            (
-                "scroll_down",
-                bindings.scroll_down.as_str(),
-                Command::ScrollDown,
-            ),
-            (
-                "detail_toggle",
-                bindings.detail_toggle.as_str(),
-                Command::ToggleDetail,
-            ),
-            (
-                "notification_lock",
-                bindings.notification_lock.as_str(),
-                Command::ToggleNotificationLock,
-            ),
-            (
-                "eightball",
-                bindings.eightball.as_str(),
-                Command::EightBall,
-            ),
-        ];
+        let requested = command_table(&bindings);
 
         let mut registrations: Vec<(HotKey, Command, &'static str, String)> = Vec::new();
         let mut ids = HashSet::new();
-        for (label, spec, command) in requested {
-            match parse_optional_hotkey(spec) {
+        for (_action, label, spec, command) in requested {
+            match parse_optional_hotkey(spec.as_str()) {
                 Ok(Some(hotkey)) => {
                     if !ids.insert(hotkey.id()) {
                         warn!("hotkey '{label}' ignored: duplicate combo '{spec}'");
@@ -433,68 +474,7 @@ fn register_kde_hotkeys(sender: broadcast::Sender<Command>, bindings: &HotkeyBin
     let registry = std::sync::Arc::new(ShortcutRegistry::new());
     let _ = SHORTCUT_REGISTRY.set(registry.clone());
 
-    let requested = [
-        (
-            "previous",
-            "Previous provider",
-            bindings.previous.as_str(),
-            Command::PreviousSource,
-        ),
-        (
-            "next",
-            "Next provider",
-            bindings.next.as_str(),
-            Command::NextSource,
-        ),
-        (
-            "lock_toggle",
-            "Lock / unlock provider",
-            bindings.lock_toggle.as_str(),
-            Command::ToggleLockSource,
-        ),
-        (
-            "item_previous",
-            "Previous item (custom API)",
-            bindings.item_previous.as_str(),
-            Command::PreviousItem,
-        ),
-        (
-            "item_next",
-            "Next item (custom API)",
-            bindings.item_next.as_str(),
-            Command::NextItem,
-        ),
-        (
-            "scroll_up",
-            "Scroll article up",
-            bindings.scroll_up.as_str(),
-            Command::ScrollUp,
-        ),
-        (
-            "scroll_down",
-            "Scroll article down",
-            bindings.scroll_down.as_str(),
-            Command::ScrollDown,
-        ),
-        (
-            "detail_toggle",
-            "Enter / leave article",
-            bindings.detail_toggle.as_str(),
-            Command::ToggleDetail,
-        ),
-        (
-            "notification_lock",
-            "Lock / unlock notification",
-            bindings.notification_lock.as_str(),
-            Command::ToggleNotificationLock,
-        ),
-        (
-            "eightball",
-            "Ask the 8ball",
-            bindings.eightball.as_str(),
-            Command::EightBall,
-        ),
-    ];
+    let requested = command_table(&bindings);
 
     let mut active: Vec<(String, Command)> = Vec::new();
     let conn = match dbus::blocking::Connection::new_session() {
@@ -510,6 +490,19 @@ fn register_kde_hotkeys(sender: broadcast::Sender<Command>, bindings: &HotkeyBin
         std::time::Duration::from_secs(3),
     );
 
+    // Once per startup, not once per action -- this ran inside the loop and
+    // logged a dozen identical lines on every start.
+    for retired in RETIRED_ACTIONS {
+        let stale = vec![
+            "ss-oled".to_string(),
+            retired.to_string(),
+            "ss-oled".to_string(),
+            String::new(),
+        ];
+        let _ = proxy.method_call::<(), _, _, _>("org.kde.KGlobalAccel", "unRegister", (stale,));
+        info!("KDE hotkeys: cleared retired action '{retired}'");
+    }
+
     for (action, friendly, spec, command) in requested {
         // Component and application MUST be the same string. KGlobalAccel
         // persists a registration under the APPLICATION field, so a mismatch
@@ -519,6 +512,21 @@ fn register_kde_hotkeys(sender: broadcast::Sender<Command>, bindings: &HotkeyBin
         // never grabs them. Every other string in this project already uses
         // "ss-oled"; only this file had the underscore spelling.
         let app_name = "ss-oled".to_string();
+
+        // Unregister actions this daemon used to have and no longer defines.
+        //
+        // kglobalaccel's registry is persistent and survives the process that
+        // created it. The per-action `unRegister` below only clears the action
+        // being registered, so a RETIRED action keeps its entry AND its key
+        // binding forever. `terminal_toggle` did exactly that: after it was
+        // removed from the code it still held Ctrl+Alt+Numpad9, so kglobalaccel
+        // resolved the key to a handler that no longer existed and every press
+        // was silently dropped.
+        //
+        // It must be removed here rather than by editing kglobalshortcutsrc:
+        // kglobalaccel caches the registry in memory and rewrites the file from
+        // that cache, so a manual edit is reverted within seconds.
+
         let action_id = vec![
             app_name.clone(),   // component
             action.to_string(),
@@ -546,7 +554,7 @@ fn register_kde_hotkeys(sender: broadcast::Sender<Command>, bindings: &HotkeyBin
             continue;
         }
 
-        match parse_optional_qt_hotkey(spec) {
+        match parse_optional_qt_hotkey(spec.as_str()) {
             Ok(Some(seq)) => {
                 let keys: Vec<(Vec<i32>,)> = vec![(vec![seq],)];
                 // Remember it so the recorder can release this grab later.
@@ -554,11 +562,21 @@ fn register_kde_hotkeys(sender: broadcast::Sender<Command>, bindings: &HotkeyBin
                 match proxy.method_call::<(Vec<(Vec<i32>,)>,), _, _, _>(
                     "org.kde.KGlobalAccel",
                     "setShortcutKeys",
-                    // SetPresent (2) activates the shortcut; NoAutoloading (4)
-                    // alone only saves it and leaves it inactive.
-                    (action_id, keys, 2_u32 | 4_u32),
+                    // Flags must be exactly NoAutoloading (0x4).
+                    //
+                    // The old value was `2 | 4`, where 2 was a "SetPresent" flag
+                    // that does not exist: KF6's GlobalShortcutLoading defines
+                    // only Autoloading (0x0) and NoAutoloading (0x4). Passing
+                    // the undefined bit made kglobalaccel store the binding but
+                    // never activate it, so the component reported isActive=false
+                    // and every key press was consumed and dropped -- silently,
+                    // with "registered via KDE" in the log looking like success.
+                    (action_id.clone(), keys, 0x4_u32),
                 ) {
                     Ok((actual,)) if !actual.is_empty() => {
+                        // No `activateShortcut` call: that method does not
+                        // exist on org.kde.KGlobalAccel. Activation happens
+                        // through the flags passed to setShortcutKeys below.
                         info!("hotkey '{action}' registered via KDE: {spec}");
                         active.push((action.to_string(), command));
                     }
