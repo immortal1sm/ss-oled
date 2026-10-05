@@ -77,6 +77,12 @@ struct App {
     /// when the logger is initialised, so the change only lands on restart;
     /// this drives the confirmation before doing it.
     debug_restart_prompt: bool,
+    /// Live text buffer per editable string field, keyed by config path.
+    ///
+    /// Read every frame by `text_field`. Holding it here rather than
+    /// re-reading the document means a repaint cannot discard a half-typed
+    /// value, which is what made typing look broken.
+    field_buffers: std::collections::HashMap<String, String>,
     field_drag_over: Option<usize>,
     /// Whether a drag is currently active (any handle being held).
     field_drag_active: bool,
@@ -167,6 +173,7 @@ impl App {
             _grab_guard: None,
             field_drag_from: None,
             debug_restart_prompt: false,
+            field_buffers: std::collections::HashMap::new(),
             field_drag_over: None,
             field_drag_active: false,
             field_drag_pending_commit: false,
@@ -1862,11 +1869,42 @@ fn toggle(ui: &mut egui::Ui, app: &mut App, key: &str, label: &str) {
     }
 }
 
+/// Editable string setting.
+///
+/// The edit is committed on every `changed()` as well as on focus loss.
+/// Committing only on `lost_focus()` made typing appear to do nothing -- the
+/// value was read back from the config on the next frame and the in-progress
+/// text was dropped -- and it made a field impossible to clear, since an
+/// emptied string was discarded by the `!s.is_empty()` guard and the old value
+/// snapped back.
+///
+/// The typed text is held in an `egui::Id`-keyed buffer owned by the `App`
+/// rather than re-read from the config every frame, so a repaint cannot discard
+/// a half-typed value. The buffer resyncs from the config only when the field
+/// is not being edited, which is what makes an external edit (or a revert) show
+/// up.
 fn text_field(ui: &mut egui::Ui, app: &mut App, key: &str, label: &str) {
     ui.horizontal(|ui| {
         ui.label(format!("{label}:"));
-        let mut s = app.get_str(key);
-        if ui.text_edit_singleline(&mut s).lost_focus() && !s.is_empty() {
+        let id = ui.id().with(key);
+        let editing = ui.memory(|m| m.focused() == Some(id));
+        let current = app.get_str(key);
+        // Seed the buffer from the document the first time this field is drawn.
+        if !app.field_buffers.contains_key(key) {
+            app.field_buffers.insert(key.to_string(), current.clone());
+        }
+        // Not focused and the document moved on (revert, or another writer):
+        // adopt the document's value rather than showing stale text.
+        if !editing && app.field_buffers.get(key).is_some_and(|b| *b != current) {
+            app.field_buffers.insert(key.to_string(), current.clone());
+        }
+        let mut s = app.field_buffers.get(key).cloned().unwrap_or_default();
+        let response = ui.text_edit_singleline(&mut s);
+        app.field_buffers.insert(key.to_string(), s.clone());
+        // `insert_temp` is what makes egui keep cursor/selection state for this
+        // widget across frames; without it the caret jumps while typing.
+        ui.memory_mut(|m| m.data.insert_temp(id, s.clone()));
+        if response.changed() || response.lost_focus() {
             app.set_str(key, &s);
         }
     });
