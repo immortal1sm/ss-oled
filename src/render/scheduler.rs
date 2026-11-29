@@ -487,7 +487,10 @@ impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
                                 .get(current.load(Ordering::SeqCst))
                                 .cloned()
                                 .unwrap_or_default();
+                            #[cfg(feature = "custom")]
                             let stepped = crate::providers::custom::step_item(&name, delta);
+                            #[cfg(not(feature = "custom"))]
+                            let stepped = false;
                             if stepped {
                                 log::info!(
                                     "item {} on '{name}'",
@@ -514,7 +517,12 @@ impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
                                 // Logged: this branch used to be silent, so a
                                 // scroll that did nothing was indistinguishable
                                 // from one that worked.
-                                if crate::providers::custom::scroll_item(&name, delta) {
+                                #[cfg(feature = "custom")]
+                                let scrolled =
+                                    crate::providers::custom::scroll_item(&name, delta as isize);
+                                #[cfg(not(feature = "custom"))]
+                                let scrolled = false;
+                                if scrolled {
                                     // Registered, so the offset moved. Whether
                                     // that CHANGED the picture is the renderer's
                                     // call -- it clamps the offset to the real
@@ -539,11 +547,14 @@ impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
                             // asked, so this just raises a flag that the 8ball
                             // stream is polling. No provider index moves and
                             // rotation resumes normally afterwards.
+                            #[cfg(feature = "custom")]
                             if crate::providers::eightball::request() {
                                 log::info!("8ball: reading requested");
                             } else {
                                 log::info!("8ball: request already in flight");
                             }
+                            #[cfg(not(feature = "custom"))]
+                            log::debug!("8ball unavailable: built without the custom feature");
                         }
                         Ok(Command::ToggleNotificationLock) => {
                             // Only meaningful while a notification is actually
@@ -588,7 +599,12 @@ impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
                                 .get(current.load(Ordering::SeqCst))
                                 .cloned()
                                 .unwrap_or_default();
-                            match crate::providers::custom::toggle_view(&name) {
+                            #[cfg(feature = "custom")]
+                            let toggled = crate::providers::custom::toggle_view(&name);
+                            #[cfg(not(feature = "custom"))]
+                            let toggled: Option<core::convert::Infallible> = None;
+                            match toggled {
+                                #[cfg(feature = "custom")]
                                 Some(view) => log::info!(
                                     "'{name}' -> {}",
                                     if view == crate::providers::custom::View::Article {
@@ -597,6 +613,8 @@ impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
                                         "HIGHLIGHTS"
                                     }
                                 ),
+                                #[cfg(not(feature = "custom"))]
+                                Some(_) => {}
                                 None => log::debug!("toggle: '{name}' has no article fields"),
                             }
                         }

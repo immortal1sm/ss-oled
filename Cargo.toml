@@ -66,7 +66,11 @@ dbus = { version = "0.9", optional = true }
 dbus-tokio = { version = "0.7.6", optional = true }
 
 [features]
-default = ["dbus-support", "usb"]
+# `hotkeys` is in the default set because the IPC layer implements
+# ss_oled_input::HotkeyControl unconditionally: without this, a bare
+# `cargo check` fails and the real deployment (explicit features) was the
+# only configuration that compiled.
+default = ["dbus-support", "usb", "hotkeys"]
 dbus-support = ["dbus", "dbus-tokio", "ss-oled-mpris2"]
 simulator = ["ss-oled-simulator"]
 usb = ["ss-oled-hardware/usb"]
