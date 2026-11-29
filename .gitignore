@@ -35,3 +35,7 @@ apex-hotkeys/
 # mislead anyone who found them. The round-trip tests in ss-oled-gui now cover
 # the same ground, and unlike these they run in CI.
 scripts/evtest_*.py
+
+# rustc internal-compiler-error dumps (from `cargo clippy --workspace` on the
+# upstream-broken gamesense git dep; reported upstream, nothing to keep).
+/rustc-ice-*.txt

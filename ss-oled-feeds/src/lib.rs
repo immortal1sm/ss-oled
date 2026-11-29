@@ -430,7 +430,7 @@ pub fn xml_to_value(xml: &str) -> Result<Value> {
     Ok(Value::Object(top))
 }
 
-fn attach(stack: &mut Vec<Builder>, roots: &mut Vec<Entry>, entry: Entry) {
+fn attach(stack: &mut [Builder], roots: &mut Vec<Entry>, entry: Entry) {
     match stack.last_mut() {
         Some(parent) => parent.push_child(entry),
         None => roots.push(entry),

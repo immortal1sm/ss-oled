@@ -567,7 +567,7 @@ impl App {
         // "Add custom" silently did NOTHING on a config that had no custom
         // providers -- no row, no error, the section just vanished. It worked
         // before only because an existing section happened to be present.
-        let mut root = match self.doc.as_table_mut() {
+        let root = match self.doc.as_table_mut() {
             Some(t) => t,
             None => return Err(anyhow::anyhow!("config document is not a table")),
         };
@@ -713,7 +713,7 @@ impl eframe::App for App {
                     .id_source("provider_list")
                     .max_height(panel_h)
                     .show(ui, |ui| {
-                        let mut swap: Option<(usize, usize)> = None;
+                        let _swap: Option<(usize, usize)> = None;
                         let mut row_rects: Vec<(usize, egui::Rect)> = Vec::new();
 
                         for (idx, name) in self.providers.clone().iter().enumerate() {
@@ -732,9 +732,9 @@ impl eframe::App for App {
                                 let providers = self.doc.get("providers");
                                 let is_custom = providers
                                     .and_then(|p| p.get("custom"))
-                                    .and_then(|c| c.get(&name))
+                                    .and_then(|c| c.get(name))
                                     .is_some();
-                                let is_nested = providers.and_then(|p| p.get(&name)).is_some();
+                                let is_nested = providers.and_then(|p| p.get(name)).is_some();
                                 let enabled_key = if is_custom {
                                     format!("providers.custom.{name}.enabled")
                                 } else if is_nested {
@@ -804,7 +804,7 @@ impl eframe::App for App {
                                 ui.painter().rect_stroke(
                                     *rect,
                                     2.0,
-                                    egui::Stroke::new(1.5, egui::Color32::LIGHT_BLUE),
+                                    egui::Stroke::new(1.5_f32, egui::Color32::LIGHT_BLUE),
                                 );
                             }
                         }
@@ -2064,7 +2064,7 @@ fn custom_provider_editor(ui: &mut egui::Ui, app: &mut App, name: &str) {
         }
         if ui.button("Test").clicked() {
             app.test_api(
-                &s.trim().to_string(),
+                s.trim(),
                 &app.get_str(&format!("{base}.header")),
                 Format::parse(&app.get_str(&format!("{base}.format"))),
             );
@@ -2625,7 +2625,7 @@ fn edit_fields_table(ui: &mut egui::Ui, app: &mut App, base: &str, key: &str) {
     let mut changed = false;
     let mut remove_idx: Option<usize> = None;
     let drag_from = app.field_drag_from;
-    let mut drag_over = app.field_drag_over;
+    let _drag_over = app.field_drag_over;
     let mut row_rects: Vec<(usize, egui::Rect)> = Vec::new();
 
     for (i, row) in rows.iter_mut().enumerate() {
@@ -2677,13 +2677,13 @@ fn edit_fields_table(ui: &mut egui::Ui, app: &mut App, base: &str, key: &str) {
             // single-line.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let prev = row.align.clone();
+                let prev = row.align;
                 egui::ComboBox::from_id_source(("align", key, i))
                     .selected_text(row.align.label())
                     .show_ui(ui, |ui| {
                         for a in [Align::Left, Align::Center, Align::Right] {
                             if ui.selectable_label(row.align == a, a.label()).clicked() {
-                                row.align = a.clone();
+                                row.align = a;
                                 changed = true;
                             }
                         }
@@ -2691,7 +2691,7 @@ fn edit_fields_table(ui: &mut egui::Ui, app: &mut App, base: &str, key: &str) {
                 if prev != row.align {
                     changed = true;
                 }
-                let prev = row.size.clone();
+                let prev = row.size;
                 egui::ComboBox::from_id_source(("size", key, i))
                     .selected_text(row.size.label())
                     .show_ui(ui, |ui| {
@@ -2703,7 +2703,7 @@ fn edit_fields_table(ui: &mut egui::Ui, app: &mut App, base: &str, key: &str) {
                             SizeCls::XLarge,
                         ] {
                             if ui.selectable_label(row.size == s, s.label()).clicked() {
-                                row.size = s.clone();
+                                row.size = s;
                                 changed = true;
                             }
                         }
@@ -2838,7 +2838,7 @@ fn edit_fields_table(ui: &mut egui::Ui, app: &mut App, base: &str, key: &str) {
                 // re-rooted for either table. Leaving the prefix on either one
                 // yields rows that resolve to nothing.
                 let items_path = app.get_str(&format!("{base}.items"));
-                let strip = (!items_path.is_empty()).then(|| items_path);
+                let strip = (!items_path.is_empty()).then_some(items_path);
                 rows.clear();
                 rows.extend(sugg.iter().map(|(p, l)| FieldRow {
                     path: match &strip {
@@ -3072,7 +3072,7 @@ fn custom_oled_preview(ui: &mut egui::Ui, app: &App, base: &str, rows: &[FieldRo
                     &label_text,
                     x_offset,
                     row_y,
-                    row.size.clone(),
+                    row.size,
                     row.bold,
                     scale,
                 );
@@ -3096,7 +3096,7 @@ fn custom_oled_preview(ui: &mut egui::Ui, app: &App, base: &str, rows: &[FieldRo
                     line,
                     value_x,
                     y_pos,
-                    row.size.clone(),
+                    row.size,
                     row.bold,
                     scale,
                 );
@@ -3389,12 +3389,18 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod add_custom_tests {
-    use super::*;
+    
 
     /// The exact table-creation logic `add_custom` uses, so this asserts the
     /// real behaviour rather than a re-implementation of it.
-    fn insert_new_custom(doc: &mut toml::Value, name: &str, tbl: toml::Value) -> anyhow::Result<()> {
-        let mut root = doc.as_table_mut().ok_or_else(|| anyhow::anyhow!("not a table"))?;
+    fn insert_new_custom(
+        doc: &mut toml::Value,
+        name: &str,
+        tbl: toml::Value,
+    ) -> anyhow::Result<()> {
+        let root = doc
+            .as_table_mut()
+            .ok_or_else(|| anyhow::anyhow!("not a table"))?;
         let providers = root
             .entry("providers".to_string())
             .or_insert_with(|| toml::Value::Table(toml::Table::new()));
@@ -3487,7 +3493,7 @@ mod field_spec_tests {
     fn field_spec_roundtrip_preserves_dy() {
         for dy in [-10, -2, -1, 0, 1, 2, 10] {
             let base = "[0].temperature_2m";
-            let mut row = FieldRow::parse(&format!("{base} | d={dy}"));
+            let row = FieldRow::parse(&format!("{base} | d={dy}"));
             assert_eq!(row.dy, dy, "parse lost dy={dy}");
             let mut row = row;
             let out = row.to_toml_string();
@@ -3501,7 +3507,7 @@ mod field_spec_tests {
     fn field_spec_roundtrip_preserves_all_layout() {
         // NB: the size token is `X` for XL, not `XL` — that is the format.
         let spec = "[0].value: Label | a=C s=X r=2 b=1 d=-3";
-        let mut row = FieldRow::parse(spec);
+        let row = FieldRow::parse(spec);
         assert_eq!(row.align, Align::Center);
         assert_eq!(row.size, SizeCls::XLarge);
         assert_eq!(row.row, Some(2));
@@ -3536,7 +3542,7 @@ mod field_spec_tests {
         let row = FieldRow::parse(spec);
         assert!(!row.value_visible);
         assert_eq!(row.dy, 2);
-        let mut row = row;
+        let row = row;
         let mut row = row;
         let again = FieldRow::parse(&row.to_toml_string());
         assert!(!again.value_visible, "value_visible flipped");

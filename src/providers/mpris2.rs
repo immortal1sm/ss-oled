@@ -547,107 +547,108 @@ impl ContentProvider for MediaPlayerBuilder {
                 .clone()
                 .expect("focus_tx must be set in register_callback");
 
+            // No reconnect loop: the shared owner handles connection lifetime.
+            // The idle frame is yielded once, then a single event loop reads the
+            // latest snapshot on every event or tick. (An outer `loop` used to
+            // wrap this for reconnects, but the inner loop never breaks, so it
+            // could never iterate — clippy::never_loop rightly refused it.)
+            yield *IDLE_TEMPLATE;
+
+            // Tick: re-poll position periodically so the timer advances
+            // while Playing. Events from the shared owner still drive
+            // immediate refreshes (PropertiesChanged / Seeked). Tick rate:
+            // 1s when actively Playing, 5s otherwise (no need to poll a
+            // stopped player more often than reconnects).
+            let mut poll = time::interval(Duration::from_millis(1000));
+            poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
             loop {
-                // No reconnect loop here: the shared owner handles connection
-                // lifetime, so this loop only ever reads the latest snapshot.
-                yield *IDLE_TEMPLATE;
+                // Wait for either a real MPRIS event or the polling tick.
+                #[cfg(all(feature = "dbus-support", target_os = "linux"))]
+                let event = tokio::select! {
+                    e = events.recv() => Some(e),
+                    _ = poll.tick() => None,
+                };
+                #[cfg(not(all(feature = "dbus-support", target_os = "linux")))]
+                let event: Option<Result<ss_oled_music::PlayerEvent, tokio::sync::broadcast::error::RecvError>> = {
+                    poll.tick().await;
+                    None
+                };
 
-                // Tick: re-poll position periodically so the timer advances
-                // while Playing. Events from the shared owner still drive
-                // immediate refreshes (PropertiesChanged / Seeked). Tick rate:
-                // 1s when actively Playing, 5s otherwise (no need to poll a
-                // stopped player more often than reconnects).
-                let mut poll = time::interval(Duration::from_millis(1000));
-                poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
-                loop {
-                    // Wait for either a real MPRIS event or the polling tick.
-                    #[cfg(all(feature = "dbus-support", target_os = "linux"))]
-                    let event = tokio::select! {
-                        e = events.recv() => Some(e),
-                        _ = poll.tick() => None,
-                    };
-                    #[cfg(not(all(feature = "dbus-support", target_os = "linux")))]
-                    let event: Option<Result<ss_oled_music::PlayerEvent, tokio::sync::broadcast::error::RecvError>> = {
-                        poll.tick().await;
-                        None
-                    };
-
-                    let got_event = event.is_some();
-                    let event = match event {
-                        Some(Ok(e)) => Some(e),
-                        // `Lagged`: we fell behind. Not fatal -- the snapshot
-                        // below is authoritative, so resync instead of replaying.
-                        Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => None,
-                        // `Closed`: the owner is gone. Keep drawing the idle frame.
-                        Some(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                            yield *IDLE_TEMPLATE;
-                            continue;
-                        }
-                        None => None,
-                    };
-
-                    // One read of "what is playing". Linux shares it; Windows
-                    // still owns its own player.
-                    #[cfg(all(feature = "dbus-support", target_os = "linux"))]
-                    let np = mpris.now();
-                    #[cfg(not(all(feature = "dbus-support", target_os = "linux")))]
-                    let np = {
-                        let player = ss_oled_windows::Player::new()?;
-                        Some(now_from_windows(&player).await)
-                    };
-
-                    // An idle player is still a CONNECTED one: the shared
-                    // snapshot is Live with an empty title, so `now()` returns
-                    // Some. Without this check a stopped player rendered
-                    // "Unknown title" instead of the idle screen.
-                    let playable = np.as_ref().is_some_and(|n| n.is_playing_something());
-
-                    if !playable {
+                let got_event = event.is_some();
+                let event = match event {
+                    Some(Ok(e)) => Some(e),
+                    // `Lagged`: we fell behind. Not fatal -- the snapshot
+                    // below is authoritative, so resync instead of replaying.
+                    Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => None,
+                    // `Closed`: the owner is gone. Keep drawing the idle frame.
+                    Some(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
                         yield *IDLE_TEMPLATE;
                         continue;
                     }
-                    let np = np.expect("playable implies Some");
+                    None => None,
+                };
 
-                    // Capture the media source so update() can render it
-                    // bottom-right of the timer row.
-                    if !np.player.is_empty() {
-                        renderer.set_source(&np.player);
-                    }
+                // One read of "what is playing". Linux shares it; Windows
+                // still owns its own player.
+                #[cfg(all(feature = "dbus-support", target_os = "linux"))]
+                let np = mpris.now();
+                #[cfg(not(all(feature = "dbus-support", target_os = "linux")))]
+                let np = {
+                    let player = ss_oled_windows::Player::new()?;
+                    Some(now_from_windows(&player).await)
+                };
 
-                    if let Some(event) = event {
-                        log::debug!("MPRIS event: {:?}", event);
-                        // React to MPRIS events. We fire focus on PropertiesChanged
-                        // AND Seeked. The latter catches cases where Firefox
-                        // publishes Seeked without a corresponding PropertiesChanged
-                        // (rare but happens). Timer events don't fire focus.
-                        if matches!(
-                            event,
-                            ss_oled_music::PlayerEvent::Properties | ss_oled_music::PlayerEvent::Seeked
-                        ) {
-                            // Honor mpris2.event_focus: when disabled, media state
-                            // changes still re-render this screen if it's shown, but
-                            // do NOT steal focus from another provider.
-                            if event_focus {
-                                log::info!("MPRIS event fired: {:?}", event);
-                                let send_result =
-                                    focus_tx.send(crate::render::scheduler::ProviderWantsFocus);
-                                log::info!("focus_tx.send result: {:?}", send_result);
-                            } else {
-                                log::debug!("MPRIS event (event_focus off): {:?}", event);
-                            }
+                // An idle player is still a CONNECTED one: the shared
+                // snapshot is Live with an empty title, so `now()` returns
+                // Some. Without this check a stopped player rendered
+                // "Unknown title" instead of the idle screen.
+                let playable = np.as_ref().is_some_and(|n| n.is_playing_something());
+
+                if !playable {
+                    yield *IDLE_TEMPLATE;
+                    continue;
+                }
+                let np = np.expect("playable implies Some");
+
+                // Capture the media source so update() can render it
+                // bottom-right of the timer row.
+                if !np.player.is_empty() {
+                    renderer.set_source(&np.player);
+                }
+
+                if let Some(event) = event {
+                    log::debug!("MPRIS event: {:?}", event);
+                    // React to MPRIS events. We fire focus on PropertiesChanged
+                    // AND Seeked. The latter catches cases where Firefox
+                    // publishes Seeked without a corresponding PropertiesChanged
+                    // (rare but happens). Timer events don't fire focus.
+                    if matches!(
+                        event,
+                        ss_oled_music::PlayerEvent::Properties | ss_oled_music::PlayerEvent::Seeked
+                    ) {
+                        // Honor mpris2.event_focus: when disabled, media state
+                        // changes still re-render this screen if it's shown, but
+                        // do NOT steal focus from another provider.
+                        if event_focus {
+                            log::info!("MPRIS event fired: {:?}", event);
+                            let send_result =
+                                focus_tx.send(crate::render::scheduler::ProviderWantsFocus);
+                            log::info!("focus_tx.send result: {:?}", send_result);
+                        } else {
+                            log::debug!("MPRIS event (event_focus off): {:?}", event);
                         }
                     }
+                }
 
-                    // The repaint gate is deliberately EXACTLY as it was before
-                    // the refactor: a paused or stopped player keeps its last
-                    // frame rather than repainting on every poll. Changing this
-                    // is what previously ran the marquee at the poll rate and
-                    // left a paused screen blank.
-                    if got_event || matches!(np.status, PlaybackStatus::Playing) {
-                        if let Ok(image) = renderer.update(&np) {
-                            yield image;
-                        }
+                // The repaint gate is deliberately EXACTLY as it was before
+                // the refactor: a paused or stopped player keeps its last
+                // frame rather than repainting on every poll. Changing this
+                // is what previously ran the marquee at the poll rate and
+                // left a paused screen blank.
+                if got_event || matches!(np.status, PlaybackStatus::Playing) {
+                    if let Ok(image) = renderer.update(&np) {
+                        yield image;
                     }
                 }
             }

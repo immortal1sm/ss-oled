@@ -1019,7 +1019,12 @@ impl ContentProvider for CustomProvider {
                 // `item_index` selects which array element is on screen. With
                 // no `items` configured there is exactly one entry, so it stays
                 // at 0 and paging across fields behaves exactly as before.
-                {
+                // Render under the values lock, then yield the finished frame: a
+                // std Mutex guard must not cross a yield (await) point, or a fetch
+                // task committing new values blocks a pool thread for as long as
+                // the scheduler takes to consume the frame — forever, if this
+                // provider stops being polled.
+                let rendered = {
                     let guard = values.lock().unwrap();
                     let n_items = guard.len().max(1);
                     let idx = (*item_index.lock().unwrap()) % n_items;
@@ -1029,14 +1034,14 @@ impl ContentProvider for CustomProvider {
                         // Article view is a continuous scroller, so it must
                         // NOT auto-advance: that would scroll away from
                         // whatever the user is reading.
-                        yield Self::render_article(
+                        Self::render_article(
                             &name,
                             &item.detail,
                             &detail_fields,
                             *scroll.lock().unwrap(),
                             show_header,
                             &self.max_scroll,
-                        )?;
+                        )
                     } else {
                         // NOTE: paging across fields is NOT applied here.
                         // render_rows never consumed the page index, so every
@@ -1049,7 +1054,7 @@ impl ContentProvider for CustomProvider {
                             % pages_needed(item.main.len());
                         let start = page * PER_PAGE;
                         let end = (start + PER_PAGE).min(item.main.len());
-                        yield Self::render_rows(
+                        Self::render_rows(
                             &name,
                             &item.main[start..end],
                             show_header,
@@ -1061,9 +1066,10 @@ impl ContentProvider for CustomProvider {
                             // the pitch of whichever field is on screen.
                             (*scroll.lock().unwrap() as i32) * 8,
                             &self.max_scroll,
-                        )?;
+                        )
                     }
-                }
+                };
+                yield rendered?;
 
                 // A hotkey step resets the dwell, so the item the user just
                 // chose stays on screen for a full interval instead of being

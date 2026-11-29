@@ -263,7 +263,7 @@ async fn main() -> Result<()> {
 
     let service = ksni::TrayService::new(tray);
     // Grab the handle before `spawn` consumes the service.
-    let handle = service.state();
+    let handle = service.handle();
     service.spawn();
 
     // The SNI menu is cached DBus-side; ksni only rebuilds it when asked. The

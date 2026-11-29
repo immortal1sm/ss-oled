@@ -661,7 +661,8 @@ impl ContentProvider for LyricsProvider {
                     match read_track(&mpris) {
                         Some(t) => t,
                         None => {
-                            yield self.render(&state.lock().unwrap(), 0, 0)?;
+                            let frame = self.render(&state.lock().unwrap(), 0, 0);
+                            yield frame?;
                             continue;
                         }
                     };
@@ -711,7 +712,8 @@ impl ContentProvider for LyricsProvider {
                     });
                 }
 
-                yield self.render(&state.lock().unwrap(), position_us, 0)?;
+                let frame = self.render(&state.lock().unwrap(), position_us, 0);
+                yield frame?;
             }
         })
     }
