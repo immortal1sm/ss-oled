@@ -117,6 +117,9 @@ fn provider_setting(config: &Config, name: &str, key: &str) -> Option<config::Va
 
 /// Scheduler for provider rotation and notifications.
 pub struct Scheduler<'a, T: AsyncDevice + 'a> {
+    /// The last frame actually transferred to the panel, for change
+    /// detection. `None` means "unknown — send unconditionally".
+    last_frame: Option<FrameBuffer>,
     device: T,
     _marker: PhantomData<&'a T>,
 }
@@ -185,9 +188,37 @@ impl ActiveNotification {
 }
 
 impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
+    /// Draw only when the frame differs from what the panel already shows.
+    ///
+    /// Providers tick at 250-300ms and the multiplexer yields on every tick,
+    /// so a static screen (weather, sysinfo, a paused clock) used to re-send
+    /// all of its HID feature reports ~4x a second forever. The OLED persists
+    /// its last frame — notifications end their stream and leave the final
+    /// image up — so an identical frame is a device-side no-op. Comparing is
+    /// a 522-byte memcmp; the reports were 4x 641-byte USB control writes.
+    ///
+    /// A failed transfer invalidates the cache: whatever happens on the
+    /// device during a reconnect, the next frame goes out.
+    async fn draw_if_changed(&mut self, frame: &FrameBuffer) -> Result<()> {
+        if self
+            .last_frame
+            .as_ref()
+            .is_some_and(|last| last.framebuffer.as_raw_slice() == frame.framebuffer.as_raw_slice())
+        {
+            return Ok(());
+        }
+        if let Err(e) = self.device.draw(frame).await {
+            self.last_frame = None;
+            return Err(e);
+        }
+        self.last_frame = Some(*frame);
+        Ok(())
+    }
+
     pub fn new(device: T) -> Self {
         Self {
             device,
+            last_frame: None,
             _marker: PhantomData,
         }
     }
@@ -665,7 +696,7 @@ impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
                     let mut done = false;
                     match notif_frame {
                         Some(Ok(display)) => {
-                            self.device.draw(&display).await?;
+                            self.draw_if_changed(&display).await?;
                             if let Some(a) = active_notif.as_mut() {
                                 a.frames += 1;
                             }
@@ -710,7 +741,7 @@ impl<'a, T: 'a + AsyncDevice> Scheduler<'a, T> {
                     // -- the flicker. A notification outranks every provider,
                     // so suppressing this is the correct precedence.
                     if let Some(Ok(content)) = &content {
-                        self.device.draw(content).await?;
+                        self.draw_if_changed(content).await?;
                     }
                 }
                 focus_event = focus_rx.recv() => {
@@ -943,4 +974,92 @@ async fn subscribe_media_keys(focus_tx: FocusChannel, event_focus_enabled: Arc<A
         let _ = focus_tx.send(ProviderWantsFocus);
     }
     log::warn!("media-keys: listener stream ended");
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::bail;
+    use ss_oled_hardware::{Device, FrameBuffer};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// Counting mock: how many transfers actually reached "USB".
+    struct CountingDevice {
+        draws: Arc<AtomicUsize>,
+    }
+
+    impl Device for CountingDevice {
+        fn draw(&mut self, _display: &FrameBuffer) -> Result<()> {
+            self.draws.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn clear(&mut self) -> Result<()> {
+            self.draws.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn shutdown(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn frame_with_dot(x: usize, y: usize) -> FrameBuffer {
+        let mut f = FrameBuffer::new();
+        // One set pixel, directly in the raw lanes: x + y*128 bits from the
+        // start of the pixel data (lane 0 is the 0x61 header, so +8 bits).
+        let bit = 8 + x + y * 128;
+        f.framebuffer.set(bit, true);
+        f
+    }
+
+    #[tokio::test]
+    async fn identical_frames_are_not_retransferred() {
+        let draws = Arc::new(AtomicUsize::new(0));
+        let mut sched = Scheduler::new(CountingDevice {
+            draws: Arc::clone(&draws),
+        });
+
+        let frame = frame_with_dot(60, 20);
+        for _ in 0..10 {
+            sched.draw_if_changed(&frame).await.unwrap();
+        }
+        assert_eq!(
+            draws.load(Ordering::SeqCst),
+            1,
+            "9 identical frames must be skipped"
+        );
+
+        // One changed pixel goes through.
+        let changed = frame_with_dot(61, 20);
+        sched.draw_if_changed(&changed).await.unwrap();
+        assert_eq!(draws.load(Ordering::SeqCst), 2);
+
+        // An all-blank frame differs from the dotted one and is sent.
+        sched.draw_if_changed(&FrameBuffer::new()).await.unwrap();
+        assert_eq!(draws.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn failed_transfer_invalidates_the_cache() {
+        struct FailingDevice;
+        impl Device for FailingDevice {
+            fn draw(&mut self, _: &FrameBuffer) -> Result<()> {
+                bail!("simulated usb failure");
+            }
+            fn clear(&mut self) -> Result<()> {
+                bail!("simulated usb failure");
+            }
+            fn shutdown(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let mut sched = Scheduler::new(FailingDevice);
+        let frame = frame_with_dot(60, 20);
+        sched.draw_if_changed(&frame).await.unwrap_err();
+        assert!(
+            sched.last_frame.is_none(),
+            "cache must be dropped on error so reconnects resend"
+        );
+    }
 }
