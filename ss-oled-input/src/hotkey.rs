@@ -27,14 +27,15 @@ pub struct HotkeyBindings {
     pub eightball: String,
 }
 
-
 /// The hotkey table: action name, label, binding spec, command.
 ///
-/// One definition, shared by every capture backend. Each backend previously kept
-/// its own copy of these rows, which is how a shortcut ends up working in one
-/// backend and silently doing nothing in another -- the specs and commands
+/// One definition, shared by every capture backend. Each backend previously
+/// kept its own copy of these rows, which is how a shortcut ends up working in
+/// one backend and silently doing nothing in another -- the specs and commands
 /// drifted apart without any error.
-pub fn command_table(bindings: &HotkeyBindings) -> Vec<(&'static str, &'static str, String, Command)> {
+pub fn command_table(
+    bindings: &HotkeyBindings,
+) -> Vec<(&'static str, &'static str, String, Command)> {
     vec![
         (
             "previous",
@@ -154,8 +155,11 @@ fn wait_for_kde_session() -> bool {
     while std::time::Instant::now() < deadline {
         std::thread::sleep(SESSION_POLL);
         if kde_wayland_session() {
-            info!("desktop session appeared after {:?}",
-                  SESSION_WAIT.saturating_sub(deadline.saturating_duration_since(std::time::Instant::now())));
+            info!(
+                "desktop session appeared after {:?}",
+                SESSION_WAIT
+                    .saturating_sub(deadline.saturating_duration_since(std::time::Instant::now()))
+            );
             return true;
         }
     }
@@ -209,8 +213,8 @@ fn keyboard_present() -> bool {
 /// monitor attached it does not enumerate until much later -- or not at all.
 /// Registering before that leaves KGlobalAccel holding grabs on keys the
 /// compositor cannot yet see, and the shortcuts then never fire for the rest of
-/// the session: registration reports success, nothing is logged, and the hotkeys
-/// are simply dead until something re-registers them.
+/// the session: registration reports success, nothing is logged, and the
+/// hotkeys are simply dead until something re-registers them.
 ///
 /// Waiting is bounded, and a missing keyboard is only a warning -- the daemon
 /// still runs and the panel still works. A headless boot simply has no hotkeys,
@@ -224,9 +228,8 @@ fn wait_for_keyboard() -> bool {
     while std::time::Instant::now() < deadline {
         std::thread::sleep(INPUT_POLL);
         if keyboard_present() {
-            let waited = INPUT_WAIT.saturating_sub(
-                deadline.saturating_duration_since(std::time::Instant::now()),
-            );
+            let waited = INPUT_WAIT
+                .saturating_sub(deadline.saturating_duration_since(std::time::Instant::now()));
             info!("keyboard appeared after {waited:?}");
             return true;
         }
@@ -254,8 +257,8 @@ impl InputManager {
         // grabbed, and registering anyway leaves the shortcuts silently dead.
         if !wait_for_keyboard() {
             warn!(
-                "no Apex Pro keyboard after {INPUT_WAIT:?}; hotkeys will not work \
-                 until it enumerates (expected on a headless boot)"
+                "no Apex Pro keyboard after {INPUT_WAIT:?}; hotkeys will not work until it \
+                 enumerates (expected on a headless boot)"
             );
         }
         if wait_for_kde_session() {
@@ -401,6 +404,7 @@ impl crate_hotkey_control::HotkeyControl for RegistryHandle {
     fn suspend(&self) {
         self.0.suspend();
     }
+
     fn resume(&self) {
         self.0.resume();
     }
@@ -421,10 +425,7 @@ impl ShortcutRegistry {
     fn remember(&self, action_id: &[String], seq: i32) {
         let spec = action_id.first().cloned().unwrap_or_default();
         let action = action_id.get(1).cloned().unwrap_or_default();
-        self.inner
-            .lock()
-            .unwrap()
-            .push((vec![spec, action], seq));
+        self.inner.lock().unwrap().push((vec![spec, action], seq));
     }
 
     fn apply(&self, seqs: Option<&[i32]>, label: &str) -> bool {
@@ -528,9 +529,9 @@ fn register_kde_hotkeys(sender: broadcast::Sender<Command>, bindings: &HotkeyBin
         // that cache, so a manual edit is reverted within seconds.
 
         let action_id = vec![
-            app_name.clone(),   // component
+            app_name.clone(), // component
             action.to_string(),
-            app_name,           // application
+            app_name, // application
             friendly.to_string(),
         ];
         // Clear any stale registration left behind by a previous run before
@@ -564,13 +565,14 @@ fn register_kde_hotkeys(sender: broadcast::Sender<Command>, bindings: &HotkeyBin
                     "setShortcutKeys",
                     // Flags must be exactly NoAutoloading (0x4).
                     //
-                    // The old value was `2 | 4`, where 2 was a "SetPresent" flag
-                    // that does not exist: KF6's GlobalShortcutLoading defines
-                    // only Autoloading (0x0) and NoAutoloading (0x4). Passing
-                    // the undefined bit made kglobalaccel store the binding but
-                    // never activate it, so the component reported isActive=false
-                    // and every key press was consumed and dropped -- silently,
-                    // with "registered via KDE" in the log looking like success.
+                    // The old value was `2 | 4`, where 2 was a "SetPresent"
+                    // flag that does not exist: KF6's GlobalShortcutLoading
+                    // defines only Autoloading (0x0) and NoAutoloading (0x4).
+                    // Passing the undefined bit made kglobalaccel store the
+                    // binding but never activate it, so the component reported
+                    // isActive=false and every key press was consumed and
+                    // dropped -- silently, with "registered via KDE" in the log
+                    // looking like success.
                     (action_id.clone(), keys, 0x4_u32),
                 ) {
                     Ok((actual,)) if !actual.is_empty() => {
@@ -740,7 +742,8 @@ mod tests {
     }
 }
 
-/// The live shortcut registry, set once at start-up by [`register_kde_hotkeys`].
+/// The live shortcut registry, set once at start-up by
+/// [`register_kde_hotkeys`].
 pub static SHORTCUT_REGISTRY: std::sync::OnceLock<std::sync::Arc<ShortcutRegistry>> =
     std::sync::OnceLock::new();
 
@@ -833,13 +836,14 @@ fn qt_key_code(part: &str) -> Result<(i32, bool)> {
         "f12" => (0x0100_003b, false),
         // Numpad decimal. Qt spells this Key_Period (0x2e) and flags it with
         // Qt::KeypadModifier rather than having its own key code -- so the code
-        // is the top-row period's code, not a distinct numpad one. Listed before
-        // the generic "numpad + one char" arms below, which only accept digits
-        // and would bail on a non-digit.
+        // is the top-row period's code, not a distinct numpad one. Listed
+        // before the generic "numpad + one char" arms below, which only accept
+        // digits and would bail on a non-digit.
         "numpad." | "numpaddecimal" | "numpaddot" => (0x2e, true),
         "period" | "dot" => (0x2e, false),
-        // The generic single-char arm below only accepts alphanumerics, so these
-        // two had to be listed or a recorded combo naming them was rejected.
+        // The generic single-char arm below only accepts alphanumerics, so
+        // these two had to be listed or a recorded combo naming them was
+        // rejected.
         "backspace" => (0x0100_0003, false),
         // "." is matched above as "period" | "dot".
         "." => (0x2e, false),
@@ -1033,8 +1037,8 @@ mod session_detection_tests {
 
         assert!(
             detected,
-            "KDE must be detected from the session bus with no desktop env vars; \
-             otherwise the daemon falls through to the X11 backend and crashes"
+            "KDE must be detected from the session bus with no desktop env vars; otherwise the \
+             daemon falls through to the X11 backend and crashes"
         );
     }
 }

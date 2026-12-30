@@ -22,9 +22,9 @@
 //! Nothing is grabbed. KGlobalAccel grabs keys so they work above full-screen
 //! windows and outside your applications; this reads the event stream, which
 //! means a shortcut only fires while this program is running and no other
-//! consumer has exclusive access. That is the right trade for an OLED daemon and
-//! it is worth stating plainly: this is not a global-hotkey replacement in the
-//! KWin sense.
+//! consumer has exclusive access. That is the right trade for an OLED daemon
+//! and it is worth stating plainly: this is not a global-hotkey replacement in
+//! the KWin sense.
 //!
 //! # Layout
 //!
@@ -32,15 +32,13 @@
 //! is what previously made "left Ctrl does nothing" happen, so each side is
 //! kept separately and both are consulted when a combo is tested.
 
-use crate::input::Command;
-use crate::hotkey::{command_table, HotkeyBindings};
+use crate::{
+    hotkey::{command_table, HotkeyBindings},
+    input::Command,
+};
 use anyhow::{Context, Result};
 use log::{info, warn};
-use std::fs::OpenOptions;
-use std::io::Read;
-use std::path::PathBuf;
-use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::{fs::OpenOptions, io::Read, path::PathBuf, sync::mpsc::Sender, time::Duration};
 
 /// `struct input_event` on 64-bit Linux.
 #[repr(C)]
@@ -65,7 +63,8 @@ pub struct Modifiers {
     pub alt_right: bool,
     pub shift_left: bool,
     pub shift_right: bool,
-    /// Meta/Super, not used by any default binding but tracked for completeness.
+    /// Meta/Super, not used by any default binding but tracked for
+    /// completeness.
     pub meta_left: bool,
     pub meta_right: bool,
 }
@@ -74,12 +73,15 @@ impl Modifiers {
     pub fn ctrl(&self) -> bool {
         self.ctrl_left || self.ctrl_right
     }
+
     pub fn alt(&self) -> bool {
         self.alt_left || self.alt_right
     }
+
     pub fn shift(&self) -> bool {
         self.shift_left || self.shift_right
     }
+
     pub fn meta(&self) -> bool {
         self.meta_left || self.meta_right
     }
@@ -138,7 +140,11 @@ pub fn find_keyboard() -> Option<PathBuf> {
         }
     }
     candidates.sort_by_key(|p| {
-        let n = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let n = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         (if n.contains("-if00-") { 0 } else { 1 }, n)
     });
     info!("evdev hotkeys: {} keyboard candidate(s)", candidates.len());
@@ -232,21 +238,82 @@ pub fn parse_key(name: &str) -> Result<u16> {
         });
     }
     Ok(match name.to_ascii_lowercase().as_str() {
-        "a" => 30, "b" => 48, "c" => 46, "d" => 32, "e" => 18, "f" => 33, "g" => 34,
-        "h" => 35, "i" => 23, "j" => 36, "k" => 37, "l" => 38, "m" => 50, "n" => 49,
-        "o" => 24, "p" => 25, "q" => 16, "r" => 19, "s" => 31, "t" => 20, "u" => 22,
-        "v" => 47, "w" => 17, "x" => 45, "y" => 21, "z" => 44,
-        "0" => 11, "1" => 2, "2" => 3, "3" => 4, "4" => 5,
-        "5" => 6, "6" => 7, "7" => 8, "8" => 9, "9" => 10,
-        "up" => 103, "down" => 108, "left" => 105, "right" => 106,
-        "home" => 102, "end" => 107, "pageup" => 104, "pagedown" => 109,
-        "enter" | "return" => 28, "space" => 57, "tab" => 15, "backspace" => 14,
-        "escape" | "esc" => 1, "insert" => 110, "delete" | "del" => 111,
-        "printscreen" => 99, "menu" => 127,
-        "f1" => 59, "f2" => 60, "f3" => 61, "f4" => 62, "f5" => 63, "f6" => 64,
-        "f7" => 65, "f8" => 66, "f9" => 67, "f10" => 68, "f11" => 87, "f12" => 88,
-        "," => 51, "." => 52, "/" => 53, "\\" => 43, ";" => 39, "'" => 40,
-        "[" => 26, "]" => 27, "=" => 13, "-" => 12, "`" => 41,
+        "a" => 30,
+        "b" => 48,
+        "c" => 46,
+        "d" => 32,
+        "e" => 18,
+        "f" => 33,
+        "g" => 34,
+        "h" => 35,
+        "i" => 23,
+        "j" => 36,
+        "k" => 37,
+        "l" => 38,
+        "m" => 50,
+        "n" => 49,
+        "o" => 24,
+        "p" => 25,
+        "q" => 16,
+        "r" => 19,
+        "s" => 31,
+        "t" => 20,
+        "u" => 22,
+        "v" => 47,
+        "w" => 17,
+        "x" => 45,
+        "y" => 21,
+        "z" => 44,
+        "0" => 11,
+        "1" => 2,
+        "2" => 3,
+        "3" => 4,
+        "4" => 5,
+        "5" => 6,
+        "6" => 7,
+        "7" => 8,
+        "8" => 9,
+        "9" => 10,
+        "up" => 103,
+        "down" => 108,
+        "left" => 105,
+        "right" => 106,
+        "home" => 102,
+        "end" => 107,
+        "pageup" => 104,
+        "pagedown" => 109,
+        "enter" | "return" => 28,
+        "space" => 57,
+        "tab" => 15,
+        "backspace" => 14,
+        "escape" | "esc" => 1,
+        "insert" => 110,
+        "delete" | "del" => 111,
+        "printscreen" => 99,
+        "menu" => 127,
+        "f1" => 59,
+        "f2" => 60,
+        "f3" => 61,
+        "f4" => 62,
+        "f5" => 63,
+        "f6" => 64,
+        "f7" => 65,
+        "f8" => 66,
+        "f9" => 67,
+        "f10" => 68,
+        "f11" => 87,
+        "f12" => 88,
+        "," => 51,
+        "." => 52,
+        "/" => 53,
+        "\\" => 43,
+        ";" => 39,
+        "'" => 40,
+        "[" => 26,
+        "]" => 27,
+        "=" => 13,
+        "-" => 12,
+        "`" => 41,
         other => return Err(anyhow::anyhow!("unknown key '{other}'")),
     })
 }
@@ -416,8 +483,8 @@ pub fn spawn_and_dispatch(
             .find(|(_, _, s, _)| s == spec && !s.is_empty())
         {
             warn!(
-                "evdev hotkeys: '{action}' ({spec}) is also bound to '{earlier}'; \
-                 '{action}' will never fire"
+                "evdev hotkeys: '{action}' ({spec}) is also bound to '{earlier}'; '{action}' will \
+                 never fire"
             );
         }
     }
@@ -473,8 +540,8 @@ mod tests {
         assert!(parse_combo("Ctrl+Nonsense").is_err());
     }
 
-    /// Modifiers must match EXACTLY. A shortcut firing on the wrong modifiers is
-    /// worse than one that never fires.
+    /// Modifiers must match EXACTLY. A shortcut firing on the wrong modifiers
+    /// is worse than one that never fires.
     #[test]
     fn modifiers_match_exactly() {
         let mut m = Modifiers::default();
@@ -528,7 +595,10 @@ mod tests {
 
         m.ctrl_right = true;
         m.alt_right = true;
-        assert!(modifiers_match(&m, &combo), "right-hand modifiers must work");
+        assert!(
+            modifiers_match(&m, &combo),
+            "right-hand modifiers must work"
+        );
 
         m = Modifiers::default();
         m.ctrl_left = true;
@@ -557,7 +627,6 @@ mod tests {
         assert_eq!(m, Modifiers::default());
     }
 
-
     /// Two actions on one combo is a silent failure: table order decides, and
     /// the loser can never fire. Two same-combo bindings shipped together
     /// once and were shadowed exactly this way -- the shortcut appeared dead
@@ -572,9 +641,7 @@ mod tests {
                 continue;
             }
             if let Some((_, earlier)) = seen.iter().find(|(_, s)| s == spec) {
-                panic!(
-                    "'{action}' and '{earlier}' both bind {spec}; the later one never fires"
-                );
+                panic!("'{action}' and '{earlier}' both bind {spec}; the later one never fires");
             }
             seen.push((spec.clone(), action));
         }
@@ -598,7 +665,11 @@ mod tests {
         sorted.sort();
         let before = sorted.len();
         sorted.dedup();
-        assert_eq!(before, sorted.len(), "two bindings resolve to the same key+mods");
+        assert_eq!(
+            before,
+            sorted.len(),
+            "two bindings resolve to the same key+mods"
+        );
     }
 
     /// The keyboard node must be discoverable, or no hotkey can ever fire.
