@@ -118,7 +118,7 @@ pub const KEY_LEFTALT: u16 = 56;
 pub const KEY_LEFTMETA: u16 = 125;
 pub const KEY_RIGHTMETA: u16 = 126;
 
-/// Find the keyboard's main HID node.
+/// Find every keyboard's main HID node.
 ///
 /// Prefers the kernel's own `-event-kbd` naming in `/dev/input/by-id` over
 /// guessing from a capability bitmap. The bitmap route was tried first and is
@@ -126,12 +126,23 @@ pub const KEY_RIGHTMETA: u16 = 126;
 /// sysfs `capabilities/key` words are 64-bit with trimmed leading zeros, and
 /// `EVIOCGBIT(EV_KEY)` rejected every length attempted. A name is not a guess.
 ///
-/// Candidates are ordered by interface number so `if00` — a keyboard on
-/// interface 0 — wins, which is the main matrix rather than a secondary HID
-/// function.
-pub fn find_keyboard() -> Option<PathBuf> {
+/// Returns ALL matches, not one: a desktop can have several `-event-kbd`
+/// nodes (the main keyboard, a USB switch, a mouse's media keys) and picking
+/// a single winner silently watches the wrong device. Picking the first used
+/// to mean the alphabetically-first name won — `usb-GZIOT_USBSW…` beat
+/// `usb-SteelSeries…`, so hotkeys pressed on the real keyboard were never
+/// seen. The caller reads every node; a combo fires from whichever one
+/// delivers it. Symlinks are canonicalised first so two by-id aliases for
+/// the same event node cannot register the same key twice.
+///
+/// Ordering is interface-number-first (so `if00` logs before a secondary
+/// HID function) purely for readability of the startup log.
+pub fn find_keyboards() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    let entries = std::fs::read_dir("/dev/input/by-id").ok()?;
+    let entries = match std::fs::read_dir("/dev/input/by-id") {
+        Ok(e) => e,
+        Err(_) => return candidates,
+    };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -147,8 +158,24 @@ pub fn find_keyboard() -> Option<PathBuf> {
             .to_string();
         (if n.contains("-if00-") { 0 } else { 1 }, n)
     });
+    // Deduplicate by the real event node behind the by-id symlink.
+    let mut seen: Vec<PathBuf> = Vec::new();
+    candidates.retain(|p| {
+        let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        if seen.contains(&real) {
+            false
+        } else {
+            seen.push(real);
+            true
+        }
+    });
     info!("evdev hotkeys: {} keyboard candidate(s)", candidates.len());
-    candidates.into_iter().next()
+    candidates
+}
+
+/// Compatibility wrapper for callers that just need "is there a keyboard?".
+pub fn find_keyboard() -> Option<PathBuf> {
+    find_keyboards().into_iter().next()
 }
 
 /// A parsed combo: modifiers plus a key, independent of any modifier side.
@@ -371,85 +398,94 @@ pub fn spawn_reader<C: Clone + Send + 'static>(
     bindings: Vec<(String, Combo, C)>,
     tx: Sender<(usize, C)>,
 ) {
-    std::thread::spawn(move || {
-        if bindings.is_empty() {
-            warn!("evdev hotkeys: no usable bindings");
-            return;
-        }
-        let Some(path) = find_keyboard() else {
-            warn!("evdev hotkeys: no keyboard node found in /dev/input/by-id");
-            return;
-        };
-        let mut file = match OpenOptions::new().read(true).open(&path) {
-            Ok(f) => f,
-            Err(e) => {
-                warn!("evdev hotkeys: cannot open {}: {e}", path.display());
-                return;
-            }
-        };
-        info!(
-            "evdev hotkeys: reading {} ({} binding(s))",
-            path.display(),
-            bindings.len()
-        );
-
-        let mut mods = Modifiers::default();
-        let mut buf = [0u8; 512];
-
-        loop {
-            let n = match file.read(&mut buf) {
-                // The node is non-blocking, so EAGAIN arrives constantly.
-                // Sleeping briefly keeps this from spinning the CPU.
-                Ok(0) | Err(_) => {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
+    if bindings.is_empty() {
+        warn!("evdev hotkeys: no usable bindings");
+        return;
+    }
+    // One reader thread PER keyboard node. A desktop routinely has several
+    // `-event-kbd` devices (main keyboard, USB switch, mouse media keys) and
+    // hotkeys can arrive from any of them; each thread keeps its own modifier
+    // state because modifier tracking is per physical device.
+    let keyboards = find_keyboards();
+    if keyboards.is_empty() {
+        warn!("evdev hotkeys: no keyboard node found in /dev/input/by-id");
+        return;
+    }
+    for path in keyboards {
+        let bindings = bindings.clone();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut file = match OpenOptions::new().read(true).open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    warn!("evdev hotkeys: cannot open {}: {e}", path.display());
+                    return;
                 }
-                Ok(n) => n,
             };
-            let mut off = 0usize;
-            while off + EVENT_SIZE <= n {
-                let raw: [u8; EVENT_SIZE] = match buf[off..off + EVENT_SIZE].try_into() {
-                    Ok(a) => a,
-                    Err(_) => break,
-                };
-                off += EVENT_SIZE;
-                let ev = InputEvent {
-                    time_sec: i64::from_ne_bytes(raw[0..8].try_into().unwrap()),
-                    time_usec: i64::from_ne_bytes(raw[8..16].try_into().unwrap()),
-                    kind: u16::from_ne_bytes(raw[16..18].try_into().unwrap()),
-                    code: u16::from_ne_bytes(raw[18..20].try_into().unwrap()),
-                    value: i32::from_ne_bytes(raw[20..24].try_into().unwrap()),
-                };
-                if ev.kind != EV_KEY {
-                    continue;
-                }
-                // Autorepeat (value 2) must not re-trigger a shortcut.
-                if std::env::var_os("SSOLED_EVDEV_TRACE").is_some() {
-                    log::info!("evdev raw: code={} value={}", ev.code, ev.value);
-                }
-                if ev.value != 1 && ev.value != 0 {
-                    continue;
-                }
-                let pressed = ev.value == 1;
+            info!(
+                "evdev hotkeys: reading {} ({} binding(s))",
+                path.display(),
+                bindings.len()
+            );
 
-                if mods.apply(ev.code, pressed) {
-                    continue;
-                }
-                if !pressed {
-                    continue;
-                }
-                for (idx, (spec, combo, command)) in bindings.iter().enumerate() {
-                    if combo.key == ev.code && modifiers_match(&mods, combo) {
-                        info!("evdev hotkey fired: {spec}");
-                        if tx.send((idx, command.clone())).is_err() {
-                            return;
+            let mut mods = Modifiers::default();
+            let mut buf = [0u8; 512];
+
+            loop {
+                let n = match file.read(&mut buf) {
+                    // The node is non-blocking, so EAGAIN arrives constantly.
+                    // Sleeping briefly keeps this from spinning the CPU.
+                    Ok(0) | Err(_) => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Ok(n) => n,
+                };
+                let mut off = 0usize;
+                while off + EVENT_SIZE <= n {
+                    let raw: [u8; EVENT_SIZE] = match buf[off..off + EVENT_SIZE].try_into() {
+                        Ok(a) => a,
+                        Err(_) => break,
+                    };
+                    off += EVENT_SIZE;
+                    let ev = InputEvent {
+                        time_sec: i64::from_ne_bytes(raw[0..8].try_into().unwrap()),
+                        time_usec: i64::from_ne_bytes(raw[8..16].try_into().unwrap()),
+                        kind: u16::from_ne_bytes(raw[16..18].try_into().unwrap()),
+                        code: u16::from_ne_bytes(raw[18..20].try_into().unwrap()),
+                        value: i32::from_ne_bytes(raw[20..24].try_into().unwrap()),
+                    };
+                    if ev.kind != EV_KEY {
+                        continue;
+                    }
+                    // Autorepeat (value 2) must not re-trigger a shortcut.
+                    if std::env::var_os("SSOLED_EVDEV_TRACE").is_some() {
+                        log::info!("evdev raw: code={} value={}", ev.code, ev.value);
+                    }
+                    if ev.value != 1 && ev.value != 0 {
+                        continue;
+                    }
+                    let pressed = ev.value == 1;
+
+                    if mods.apply(ev.code, pressed) {
+                        continue;
+                    }
+                    if !pressed {
+                        continue;
+                    }
+                    for (idx, (spec, combo, command)) in bindings.iter().enumerate() {
+                        if combo.key == ev.code && modifiers_match(&mods, combo) {
+                            info!("evdev hotkey fired: {spec}");
+                            if tx.send((idx, command.clone())).is_err() {
+                                return;
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Compile `bindings` into parsed combos, start the reader, and dispatch.
