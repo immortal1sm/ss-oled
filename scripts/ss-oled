@@ -4,7 +4,14 @@
 set -euo pipefail
 
 BIN_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-TRAY="$(dirname "$BIN_DIR")/target/release/apex-tray"
+# Prefer the INSTALLED tray in ~/.local/bin (kept in sync by
+# scripts/install-binaries.sh); fall back to the repo build. Either way the
+# daemon is managed through its unit.
+if [[ -x "$HOME/.local/bin/ss-oled-tray" ]]; then
+    TRAY="$HOME/.local/bin/ss-oled-tray"
+else
+    TRAY="$(dirname "$BIN_DIR")/target/release/ss-oled-tray"
+fi
 DAEMON="ss-oled"
 
 start_daemon() {
@@ -17,7 +24,7 @@ start_daemon() {
 }
 
 start_tray() {
-    if pgrep -x apex-tray >/dev/null 2>&1; then
+    if pgrep -x ss-oled-tray >/dev/null 2>&1; then
         echo "tray:   already running"
     else
         # Ensure a display connection exists even when launched from a bare shell.
@@ -39,14 +46,14 @@ case "${1:-start}" in
         start_tray
         ;;
     stop)
-        pkill -x apex-tray 2>/dev/null || true
-        pkill -f apex-gui 2>/dev/null || true
+        pkill -x ss-oled-tray 2>/dev/null || true
+        pkill -f ss-oled-gui 2>/dev/null || true
         systemctl --user stop $DAEMON
         echo "suite stopped"
         ;;
     restart)
-        pkill -x apex-tray 2>/dev/null || true
-        pkill -f apex-gui 2>/dev/null || true
+        pkill -x ss-oled-tray 2>/dev/null || true
+        pkill -f ss-oled-gui 2>/dev/null || true
         systemctl --user restart $DAEMON
         start_tray
         echo "suite restarted"
@@ -57,8 +64,8 @@ case "${1:-start}" in
         else
             echo "daemon: stopped"
         fi
-        pgrep -x apex-tray >/dev/null 2>&1 && echo "tray:   running" || echo "tray:   stopped"
-        pgrep -f apex-gui >/dev/null 2>&1 && echo "gui:    running" || echo "gui:    closed"
+        pgrep -x ss-oled-tray >/dev/null 2>&1 && echo "tray:   running" || echo "tray:   stopped"
+        pgrep -f ss-oled-gui >/dev/null 2>&1 && echo "gui:    running" || echo "gui:    closed"
         socket="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ss-oled.sock"
         [ -S "$socket" ] && echo "ipc: $(printf 'status -> %s' "$(echo status | socat - UNIX-CONNECT:"$socket" 2>/dev/null || echo unreachable)")"
         ;;

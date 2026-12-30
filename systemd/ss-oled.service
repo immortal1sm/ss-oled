@@ -14,9 +14,11 @@ Type=simple
 # MPRIS works under Wayland.
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 Environment=XDG_RUNTIME_DIR=%t
-# Binary is still `apex-tux`: the Cargo package name is unchanged (crate
-# rename is deferred). The unit is `ss-oled` because that is the app identity.
-ExecStart=%h/projects/apex-tux/target/release/ss-oled
+# Points at the installed copy in ~/.local/bin (see scripts/install-binaries.sh),
+# NOT at the checkout — the repo may live anywhere. The binary is still named
+# `ss-oled`: the Cargo package name is unchanged (crate rename is deferred).
+# The unit is `ss-oled` because that is the app identity.
+ExecStart=%h/.local/bin/ss-oled
 WorkingDirectory=%h/.config/ss-oled
 Restart=on-failure
 RestartSec=2
