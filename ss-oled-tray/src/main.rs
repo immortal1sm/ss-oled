@@ -167,15 +167,30 @@ impl Tray for SsOledTray {
                     // started without one in its environment, supply the usual
                     // Plasma session defaults.
                     let mut cmd = std::process::Command::new("sh");
-                    // Absolute, not a `~/.config/...` relative hop: the config
-                    // dir is not inside the repo, so `../..` from it lands in
-                    // ~/projects -- which happened to work only while both
-                    // happened to be named the same. The crate name is still
-                    // the crate was renamed too, so the binary is `ss-oled-gui`.
-                    cmd.arg("-c").arg(
-                        "nohup ~/projects/apex-tux/target/release/ss-oled-gui \
-                         >/dev/null 2>&1 &",
-                    );
+                    // Launch the GUI from wherever THIS tray binary lives, so
+                    // the repo can sit at any path (or the suite can be
+                    // installed to ~/.local/bin): the two binaries are built
+                    // side by side, so the sibling always exists in a real
+                    // layout. Falls back to the historic checkout path if the
+                    // sibling is missing. The path is absolute, never `~` —
+                    // only the fallback relies on sh expanding `~`.
+                    let launch = std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| {
+                            let dir = exe.parent()?.to_path_buf();
+                            let gui = dir.join("ss-oled-gui");
+                            if gui.exists() {
+                                Some(gui)
+                            } else {
+                                None
+                            }
+                        })
+                        .map(|gui| format!("nohup {} >/dev/null 2>&1 &", gui.display()))
+                        .unwrap_or_else(|| {
+                            "nohup ~/Projects/apex-tux/target/release/ss-oled-gui >/dev/null 2>&1 &"
+                                .to_string()
+                        });
+                    cmd.arg("-c").arg(launch);
                     let have_display = std::env::var_os("WAYLAND_DISPLAY").is_some()
                         || std::env::var_os("DISPLAY").is_some();
                     if !have_display {
@@ -208,7 +223,7 @@ impl Tray for SsOledTray {
                 activate: Box::new(|_tray: &mut Self| {
                     // Full-suite shutdown: config editor, then daemon, then us.
                     let _ = std::process::Command::new("pkill")
-                        .args(["-f", "apex-gui"])
+                        .args(["-f", "ss-oled-gui"])
                         .spawn();
                     let _ = std::process::Command::new("systemctl")
                         .args(["--user", "stop", "ss-oled"])
@@ -304,8 +319,7 @@ async fn main() -> Result<()> {
             // daemon only re-reads the config on restart. Without this the
             // dropdown stays frozen at whatever it saw at startup.
             if let Ok(list) = ipc("providers", &socket_path) {
-                let fresh: Vec<String> =
-                    list.split_whitespace().map(String::from).collect();
+                let fresh: Vec<String> = list.split_whitespace().map(String::from).collect();
                 let mut guard = poll_providers.lock().unwrap();
                 if *guard != fresh {
                     eprintln!(
@@ -328,15 +342,23 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Is an apex-gui actually running?
+/// Is an ss-oled-gui actually running?
 ///
-/// `pgrep -f apex-gui` alone is not enough: a process that already exited but
-/// has not been reaped by its parent still shows up as `[apex-gui] <defunct>`.
-/// Treating that as "already running" makes this menu item silently do nothing,
-/// with no window and no error -- it just looks like the GUI is broken.
-/// Only a process still in a running state counts.
+/// The pattern must match the binary that is actually LAUNCHED (`ss-oled-gui`),
+/// not the crate's old name. It used to search for `apex-gui` while launching
+/// `ss-oled-gui`, so the check never matched and every "Open settings" click
+/// started another settings window.
+///
+/// `pgrep -f ss-oled-gui` alone is not enough either: a process that already
+/// exited but has not been reaped by its parent still shows up as
+/// `[ss-oled-gui] <defunct>`. Treating that as "already running" makes this
+/// menu item silently do nothing, with no window and no error -- it just looks
+/// like the GUI is broken. Only a process still in a running state counts.
 fn gui_running() -> bool {
-    let out = match std::process::Command::new("pgrep").args(["-f", "apex-gui"]).output() {
+    let out = match std::process::Command::new("pgrep")
+        .args(["-f", "ss-oled-gui"])
+        .output()
+    {
         Ok(o) => o,
         Err(_) => return false,
     };
