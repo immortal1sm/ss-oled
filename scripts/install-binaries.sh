@@ -8,7 +8,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 cd "$REPO"
 
-cargo build --release --features "hotkeys sysinfo image weather custom"
+cargo build --release --features "hotkeys sysinfo image weather custom lyrics"
 
 BIN_DIR="${HOME}/.local/bin"
 mkdir -p "$BIN_DIR"
